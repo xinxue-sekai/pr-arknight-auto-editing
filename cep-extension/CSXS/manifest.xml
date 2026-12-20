@@ -20,12 +20,12 @@
 -->
 <ExtensionManifest Version="7.0"
                    ExtensionBundleId="com.arknight.autoediting"
-                   ExtensionBundleVersion="0.2.1"
+                   ExtensionBundleVersion="0.2.2"
                    ExtensionBundleName="Arknight Auto Editing"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 
   <ExtensionList>
-    <Extension Id="com.arknight.autoediting.panel" Version="0.2.1" />
+    <Extension Id="com.arknight.autoediting.panel" Version="0.2.2" />
   </ExtensionList>
 
   <ExecutionEnvironment>

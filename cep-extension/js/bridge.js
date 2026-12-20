@@ -460,13 +460,36 @@
     //  会话与载荷文件
     // ------------------------------------------------------------------
 
-    /** 由视频路径派生稳定的会话文件名，重复分析会覆盖同一份。 */
+    /**
+     * 由视频路径派生稳定的会话基名（历史平铺文件名，现仅作兼容与前缀）。
+     * 每轮完整分析不再直接写这个路径，而是用它作前缀分配独立子目录，
+     * 避免覆盖旧会话（backend 会拒绝 arrays_version 不匹配的回写）。
+     */
     function sessionPathFor(videoPath) {
         const base = path.basename(videoPath).replace(/[^\w.\-]+/g, '_');
         let h = 0;
         const s = String(videoPath);
         for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
         return path.join(SESSION_DIR, base + '_' + (h >>> 0).toString(16) + '.json');
+    }
+
+    /**
+     * 为一次完整分析分配独立会话目录：<稳定名>-XXXXXX/<稳定名>.json。
+     * mkdtemp 保证同一素材连续分析互不覆盖，旧会话文件绝不回写。
+     * 后续 ranges / export-edl 一律使用本轮返回的 r.sessionPath。
+     */
+    function allocateSessionDir(videoPath) {
+        ensureDirs();
+        const stem = path.basename(sessionPathFor(videoPath), '.json');
+        return fs.mkdtempSync(path.join(SESSION_DIR, stem + '-'));
+    }
+
+    /**
+     * 尽力移除本任务新建且仍为空的会话目录（rmdir 不递归）。
+     * 目录非空说明后端可能已写入结果，一律保留现场。
+     */
+    function removeDirIfEmpty(dir) {
+        try { fs.rmdirSync(dir); } catch (e) { /* 非空或被占用：保留 */ }
     }
 
     /**
@@ -529,14 +552,25 @@
 
     function analyze(videoPath, params, opts) {
         return withTaskPayloads(write => {
-            const session = sessionPathFor(videoPath);
-            return runCli([
-                'analyze', '--video', videoPath, '--session-out', session,
-                '--params', write('params.json', params || {})
-            ], opts || {}).then(r => {
-                r.sessionPath = session;
-                return r;
-            });
+            const dir = allocateSessionDir(videoPath);
+            try {
+                const session = path.join(dir, path.basename(sessionPathFor(videoPath)));
+                return runCli([
+                    'analyze', '--video', videoPath, '--session-out', session,
+                    '--params', write('params.json', params || {})
+                ], opts || {}).then(r => {
+                    r.sessionPath = session;
+                    return r;
+                }, e => {
+                    // 取消/失败只回收自己新建的目录；非空则保留已写入的结果
+                    removeDirIfEmpty(dir);
+                    throw e;
+                });
+            } catch (e) {
+                // 参数序列化等同步失败也要回收刚分配的目录
+                removeDirIfEmpty(dir);
+                throw e;
+            }
         });
     }
 

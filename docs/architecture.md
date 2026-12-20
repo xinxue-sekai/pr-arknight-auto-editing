@@ -197,7 +197,7 @@ ticks = frame * ticksPerFrame + sourceOffsetTicks
 ```
 ~/.arknight-pr/
 ├── config.json      # 用户配置
-├── sessions/        # 会话文件：<视频名>_<路径哈希>.json / .npz
+├── sessions/        # 会话文件：每轮完整分析独立子目录 <视频名>_<哈希>-xxxx/<视频名>_<哈希>.json（同名 .npz 同目录）
 └── payload/         # 临时载荷：params.json / overrides.json / apply.json
 ```
 

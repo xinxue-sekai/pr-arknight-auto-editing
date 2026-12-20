@@ -104,6 +104,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         process.stdout.write(JSON.stringify({ type: 'progress', pid: child.pid }) + '\\n');
         setInterval(() => {}, 1000);
     } else if (['analyze', 'ranges', 'export-edl'].includes(mode)) {
+        const argv = process.argv.slice(2);
         const files = {};
         for (const flag of ['--params', '--session-params', '--overrides']) {
             const i = process.argv.indexOf(flag);
@@ -113,7 +114,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         await sleep(100);
         const values = {};
         for (const flag in files) values[flag] = JSON.parse(require('fs').readFileSync(files[flag], 'utf8'));
-        process.stdout.write(JSON.stringify({ type: 'result', files, values }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'result', files, values, argv }) + '\\n');
     } else if (mode === 'hang') {
         setInterval(() => {}, 1000); // 永不退出，等测试杀掉
     }
@@ -346,6 +347,58 @@ test('所有业务入口拒绝并发，参数独立且成功/取消/失败后清
     const circular = {}; circular.self = circular;
     await assert.rejects(bridge.recompute('session', {}, circular), /circular/i);
     assert.deepStrictEqual(fs.readdirSync(bridge.paths.PAYLOAD_DIR).filter(n => n.startsWith('task-')), []);
+});
+
+// ------------------------------------------------------------------
+//  analyze：每轮独立会话目录（不覆盖旧会话）
+// ------------------------------------------------------------------
+
+function sessionSubdirs() {
+    return fs.readdirSync(bridge.paths.SESSION_DIR, { withFileTypes: true })
+        .filter(d => d.isDirectory()).map(d => d.name);
+}
+
+test('analyze：同视频两次分析得到独立会话目录，固定旧路径原样保留', async () => {
+    const video = path.join(TMP, '旧素材.mp4');
+    const legacy = bridge.sessionPathFor(video); // 旧版平铺的稳定路径
+    fs.writeFileSync(legacy, JSON.stringify({ old: true }), 'utf8');
+    const stem = path.basename(legacy, '.json');
+    const a = await bridge.analyze(video, { v: 1 });
+    const b = await bridge.analyze(video, { v: 2 });
+    assert.notStrictEqual(a.sessionPath, legacy, '不应复用旧的平铺路径');
+    assert.notStrictEqual(a.sessionPath, b.sessionPath, '两次分析应得到独立路径');
+    assert.notStrictEqual(path.dirname(a.sessionPath), path.dirname(b.sessionPath));
+    for (const r of [a, b]) {
+        assert.ok(r.sessionPath.startsWith(bridge.paths.SESSION_DIR), '会话应位于 sessions 目录');
+        assert.strictEqual(path.basename(r.sessionPath), stem + '.json', '子目录内仍用稳定文件名');
+        assert.ok(path.basename(path.dirname(r.sessionPath)).startsWith(stem + '-'),
+            '子目录应以稳定名为前缀');
+    }
+    assert.deepStrictEqual(bridge.readJsonFile(legacy), { old: true }, '旧会话文件必须原样保留');
+    assert.ok(fs.existsSync(path.dirname(a.sessionPath)), '成功轮的目录必须保留（写入点）');
+    assert.ok(fs.existsSync(path.dirname(b.sessionPath)));
+});
+
+test('analyze → recompute 串联使用 analyze 本轮返回的会话路径', async () => {
+    const a = await bridge.analyze(path.join(TMP, '链条.mp4'), {});
+    const r = await bridge.recompute(a.sessionPath, { keep: [3] }, {});
+    const i = r.argv.indexOf('--session');
+    assert.ok(i >= 0, 'ranges 应带 --session 参数');
+    assert.strictEqual(r.argv[i + 1], a.sessionPath, 'recompute 应指向 analyze 返回的路径');
+    assert.deepStrictEqual(r.values['--overrides'], { keep: [3] });
+});
+
+test('取消/同步失败的 analyze 只回收自己新建的空会话目录', async () => {
+    const before = sessionSubdirs().length;
+    const cancelled = bridge.analyze(path.join(TMP, '取消.mp4'), {});
+    bridge.cancel();
+    await assert.rejects(cancelled, e => e.code === 'CANCELLED');
+    const circular = {}; circular.self = circular;
+    await assert.rejects(bridge.analyze(path.join(TMP, '循环.mp4'), circular), /circular/i);
+    assert.strictEqual(sessionSubdirs().length, before, '取消/失败后不应残留新建的会话目录');
+    const ok = await bridge.analyze(path.join(TMP, '成功.mp4'), {});
+    assert.strictEqual(sessionSubdirs().length, before + 1, '成功轮的目录应保留');
+    assert.ok(fs.existsSync(path.dirname(ok.sessionPath)));
 });
 
 for (const reason of ['cancel', 'timeout']) {
